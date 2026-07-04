@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "argus-review"
+version = "0.1.0"
+description = "Argus: multi-agent AI code review with AST static analysis, RAG retrieval, and feedback-learning memory"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Suvidh" }]
+keywords = ["code-review", "llm", "multi-agent", "static-analysis", "rag"]
+
+dependencies = [
+    "pydantic>=2.7",
+    "pydantic-settings>=2.2",
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.29",
+    "typer>=0.12",
+    "rich>=13.7",
+    "sqlalchemy>=2.0",
+    "httpx>=0.27",
+    "chromadb>=0.5",
+    "arq>=0.26",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0"]
+anthropic = ["anthropic>=0.40"]
+embeddings = ["fastembed>=0.3"]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+    "google-genai>=1.0",
+    "anthropic>=0.40",
+]
+
+[project.scripts]
+argus = "argus.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/argus"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -m 'not live'"
+markers = [
+    "live: tests that call a real LLM provider (need an API key; run with -m live)",
+    "integration: slower end-to-end pipeline tests",
+]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501", "SIM108", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"examples/sample_project/**" = ["ALL"]
