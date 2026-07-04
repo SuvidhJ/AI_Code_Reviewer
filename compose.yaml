@@ -1,0 +1,75 @@
+# Argus full stack: API gateway + per-role scalable workers + Redis.
+#
+#   docker compose up --build
+#   docker compose up --scale worker-security=3        # scale ONE agent
+#   docker compose run --rm api python -m argus.cli demo   # offline demo, no keys
+#
+# Provider selection (defaults to the deterministic fake — no keys needed):
+#   ARGUS_LLM_PROVIDER=gemini GEMINI_API_KEY=... docker compose up
+
+x-argus-env: &argus-env
+  ARGUS_LLM_PROVIDER: ${ARGUS_LLM_PROVIDER:-fake}
+  ARGUS_EMBEDDER: ${ARGUS_EMBEDDER:-hash}
+  ARGUS_REDIS_URL: redis://redis:6379
+  ARGUS_DATA_DIR: /data
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ARGUS_OPENAI_BASE_URL: ${ARGUS_OPENAI_BASE_URL:-http://localhost:11434/v1}
+  ARGUS_OPENAI_MODEL: ${ARGUS_OPENAI_MODEL:-llama3.1}
+
+x-worker: &worker
+  build: .
+  restart: unless-stopped
+  command: ["arq", "argus.worker.WorkerSettings"]
+  volumes:
+    - argus-data:/data
+  depends_on:
+    redis:
+      condition: service_healthy
+
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *argus-env
+      ARGUS_DISPATCHER: arq
+    volumes:
+      - argus-data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker-security:
+    <<: *worker
+    environment:
+      <<: *argus-env
+      ARGUS_WORKER_ROLES: security
+
+  worker-correctness:
+    <<: *worker
+    environment:
+      <<: *argus-env
+      ARGUS_WORKER_ROLES: correctness
+
+  worker-maintainability:
+    <<: *worker
+    environment:
+      <<: *argus-env
+      ARGUS_WORKER_ROLES: maintainability
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis-data:/data
+
+volumes:
+  argus-data:
+  redis-data:

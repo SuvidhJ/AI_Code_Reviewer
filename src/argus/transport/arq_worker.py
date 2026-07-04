@@ -43,23 +43,37 @@ async def review_task(ctx: dict, envelope_json: str) -> str:
 
 
 def build_worker_settings(settings: Settings | None = None):
-    """Construct an arq WorkerSettings for the roles this worker serves."""
-    from arq import cron  # noqa: F401  (imported to validate arq present)
+    """Construct arq WorkerSettings for the single role this worker serves.
+
+    An arq worker consumes exactly one queue, and Argus queues are per-role —
+    that is the mechanism behind honest per-agent scaling. Run one worker
+    process per role (see docker-compose: worker-security, worker-correctness,
+    worker-maintainability), each scalable independently.
+    """
     from arq.connections import RedisSettings
 
     from ..agents.factory import ReviewAgentFactory
 
     settings = settings or get_settings()
-    roles = settings.worker_roles or settings.enabled_agents
+    roles = settings.worker_role_list()
+    if len(roles) != 1:
+        raise RuntimeError(
+            "An Argus worker serves exactly one agent role. Set ARGUS_WORKER_ROLES to a "
+            f"single role (e.g. ARGUS_WORKER_ROLES=security); got {roles or 'nothing'}. "
+            "Run one worker process per enabled role."
+        )
+    role = roles[0]
+
+    worker_queue = queue_name(role)
 
     async def on_startup(ctx: dict) -> None:
         ctx["agent_factory"] = ReviewAgentFactory(settings)
-        log.info("Argus worker up; roles=%s", roles)
+        log.info("Argus worker up; role=%s queue=%s", role, worker_queue)
 
     class WorkerSettings:
         functions = (review_task,)
         redis_settings = RedisSettings.from_dsn(settings.redis_url)
-        queue_name = f"argus:queue:{roles[0]}" if len(roles) == 1 else "argus:queue:all"
+        queue_name = worker_queue
         on_startup = staticmethod(on_startup)
         max_jobs = 10
 

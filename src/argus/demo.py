@@ -25,7 +25,19 @@ from .schemas.feedback import FeedbackEvent
 from .schemas.review import ReviewReport, ReviewRequest
 from .service import ArgusService
 
-SAMPLE_DIR = Path(__file__).resolve().parent.parent.parent / "examples" / "sample_project"
+
+def _sample_dir() -> Path:
+    """Locate the bundled sample project in both source-checkout and container layouts."""
+    candidates = [
+        Path(__file__).resolve().parent.parent.parent / "examples" / "sample_project",
+        Path.cwd() / "examples" / "sample_project",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    raise FileNotFoundError(
+        f"examples/sample_project not found (looked in: {', '.join(map(str, candidates))})"
+    )
 
 # Categories the "team" rejects (noise for them) vs. accepts (valued).
 REJECT_CATEGORIES = {Category.MAINTAINABILITY}
@@ -45,6 +57,7 @@ class DemoResult:
 
 def run_demo(console: Console | None = None, keep: bool = False, data_dir: Path | None = None) -> DemoResult:
     console = console or Console()
+    sample_dir = _sample_dir()
     tmp = data_dir or Path(tempfile.mkdtemp(prefix="argus_demo_"))
     settings = Settings(
         llm_provider="fake",
@@ -56,14 +69,19 @@ def run_demo(console: Console | None = None, keep: bool = False, data_dir: Path 
     repo_id = "demo"
 
     console.rule("[bold]Argus learning demo[/] — offline, deterministic")
-    console.print(f"Sample project: {SAMPLE_DIR}")
+    console.print(f"Sample project: {sample_dir}")
     console.print(f"Provider: fake  |  Embedder: hash  |  Data: {tmp}\n")
 
-    svc.index(SAMPLE_DIR, repo_id=repo_id)
+    svc.index(sample_dir, repo_id=repo_id)
 
     # --- Review #1 (cold) ---------------------------------------------------
     console.rule("Review #1 — cold start (no feedback yet)")
-    run1 = svc.review(ReviewRequest(repo_path=str(SAMPLE_DIR), repo_id=repo_id))
+    run1 = svc.review(ReviewRequest(repo_path=str(sample_dir), repo_id=repo_id))
+    if not run1.findings:
+        raise RuntimeError(
+            "Demo produced no findings on the seeded sample project — the environment is broken. "
+            f"(sample_dir={sample_dir}, error={run1.error})"
+        )
     _print_ranked(console, run1)
     acceptance_before = _category_acceptance(svc, repo_id)
 
@@ -87,7 +105,7 @@ def run_demo(console: Console | None = None, keep: bool = False, data_dir: Path 
 
     # --- Review #2 (learned) ------------------------------------------------
     console.rule("Review #2 — after learning from feedback")
-    run2 = svc.review(ReviewRequest(repo_path=str(SAMPLE_DIR), repo_id=repo_id))
+    run2 = svc.review(ReviewRequest(repo_path=str(sample_dir), repo_id=repo_id))
     _print_ranked(console, run2)
     acceptance_after = _category_acceptance(svc, repo_id)
 

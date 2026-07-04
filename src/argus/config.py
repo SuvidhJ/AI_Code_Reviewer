@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     # --- transport / serving (ADR-0001, ADR-0006) --------------------------
     dispatcher: str = "local"  # local | arq
     redis_url: str = "redis://localhost:6379"
-    worker_roles: list[str] = []  # roles this worker consumes; empty = all enabled
+    worker_roles: str = ""  # comma-separated roles this worker consumes; empty = all enabled
 
     def sqlalchemy_url(self) -> str:
         if self.db_url:
@@ -90,7 +90,13 @@ class Settings(BaseSettings):
     def resolved_prompts_dir(self) -> Path:
         if self.prompts_dir is not None:
             return self.prompts_dir
-        return Path(__file__).resolve().parent.parent.parent / "prompts"
+        repo_relative = Path(__file__).resolve().parent.parent.parent / "prompts"
+        if repo_relative.is_dir():
+            return repo_relative  # editable install / source checkout
+        return Path.cwd() / "prompts"  # container / installed-package layout
+
+    def worker_role_list(self) -> list[str]:
+        return [r.strip() for r in self.worker_roles.split(",") if r.strip()]
 
     def prompt_version_for(self, role: str) -> str:
         return self.prompt_versions.get(role, self.prompt_version)
