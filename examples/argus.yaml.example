@@ -1,0 +1,33 @@
+# Copy to `.argus.yaml` in the root of the repository you want reviewed.
+# Every key is optional. This file is policy for the *reviewed* code, so it is
+# checked in and reviewed like any other change — unlike ARGUS_* environment
+# variables, which configure whoever runs Argus.
+
+# Paths never read. Bare directory names match at any depth (like .gitignore),
+# and globs and prefixes both work.
+ignore:
+  - migrations/**
+  - "*.min.js"
+  - generated
+
+# Restrict which languages are reviewed. Omit for all supported languages.
+# An unknown id fails loudly rather than silently reviewing nothing.
+# languages: [python, typescript, go]
+
+# Turn deterministic rules off, or re-grade their severity for this codebase.
+#   <RULE-ID>: off | on | <severity> | {enabled: bool, severity: <severity>}
+# Severities: critical | high | medium | low | info
+rules:
+  ARG-BUG-002: off
+  ARG-SEC-003: critical
+
+# Restrict the reviewer agents. `--agent` on the command line still wins.
+# agents: [security, correctness]
+
+# Free text injected into every agent prompt. This is the highest-leverage key:
+# your conventions cannot be inferred from your code, only stated.
+guidelines: |
+  All database access goes through the repository layer in app/repo.py;
+  flag direct SQL anywhere else.
+  Never log user PII, including email addresses.
+  Public API handlers must validate input with the shared schema module.

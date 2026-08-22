@@ -42,6 +42,20 @@ class FindingSource(StrEnum):
     LLM = "llm"
 
 
+class VerifyVerdict(StrEnum):
+    CONFIRM = "confirm"
+    REJECT = "reject"
+
+
+class ToolName(StrEnum):
+    """Read-only investigation tools an agent may request (ADR-0008)."""
+
+    READ_FILE = "read_file"
+    GREP = "grep"
+    SEARCH_CODE = "search_code"
+    LIST_FILES = "list_files"
+
+
 class RunStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"

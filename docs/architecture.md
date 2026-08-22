@@ -21,7 +21,7 @@ workers (server mode) without code changes.
            ▼          ▼               ▼
       ┌─────────────────────────────────────┐
       │            Orchestrator             │  plan → dispatch → aggregate
-      │  (dedupe, calibrate, rank, report)  │  → calibrate → rank
+      │ (dedupe, verify, calibrate, rank)   │  → verify → calibrate → rank
       └──┬────────┬─────────┬──────────┬────┘
          ▼        ▼         ▼          ▼        A2A: Envelope[AgentTask] /
    ┌─────────┐ ┌───────┐ ┌────────┐ ┌────────┐  Envelope[AgentReport]
@@ -61,10 +61,10 @@ src/argus/
     engine.py facts.py metrics.py rules/…
   rag/                 # chunker.py embeddings.py store.py retriever.py indexer.py
   memory/              # store.py calibration.py exemplars.py guidelines.py service.py
-  agents/              # base.py static_analysis.py reviewers.py orchestrator.py context.py
+  agents/              # base.py factory.py orchestrator.py verifier.py prompts.py
   transport/           # base.py local.py arq_worker.py
-  api/                 # app.py routes.py deps.py
-  cli.py demo.py
+  api/                 # server.py
+  cli.py demo.py diff.py sarif.py ids.py
 prompts/               # <role>.v<N>.md — versioned system prompts
 examples/sample_project/
 tests/                 # unit + integration (all offline-deterministic)
@@ -84,15 +84,25 @@ docs/                  # PRD, this file, adr/, deployment.md, evaluation.md
    the configured `TaskDispatcher`. Agents are stateless: same input → same task.
 5. **LLM review** — each specialist renders its versioned prompt, calls the configured
    `LLMClient`, and returns `Envelope[AgentReport]` with schema-validated findings.
-6. **Aggregate** — orchestrator merges AST + LLM findings, dedupes by fingerprint,
-   applies calibration (rank score = severity weight × acceptance posterior ×
-   confidence), suppresses findings past the suppression rule, and persists a
-   `ReviewReport`.
-7. **Feedback** — `POST /findings/{fingerprint}/feedback` (or CLI) records accept /
+   With `ARGUS_AGENTIC_REVIEW` on, a specialist may run bounded investigation rounds
+   first (ADR-0008): its structured output can request read_file/grep/search_code/
+   list_files lookups, which are executed against a sandboxed toolbox and fed back.
+6. **Aggregate** — orchestrator merges AST + LLM findings and dedupes: identical
+   fingerprints collapse, and an LLM finding at the same (file, category, line)
+   as an AST finding is dropped in favour of the certain AST one. In diff mode,
+   findings outside the changed lines are moved out of scope.
+7. **Verify (ADR-0007)** — every surviving LLM finding is re-examined against the
+   full file it cites by a verification agent (confirm/reject + calibrated
+   confidence). Rejected or below-threshold findings move to the suppressed
+   appendix with the verifier's reason. AST findings skip this step.
+8. **Calibrate + rank** — the memory applies acceptance posteriors (rank score =
+   severity weight × acceptance posterior × confidence), suppresses findings past
+   the suppression rule, and the orchestrator persists a `ReviewReport`.
+9. **Feedback** — `POST /findings/{fingerprint}/feedback` (or CLI) records accept /
    reject / edit; memory updates calibration counts and stores an exemplar embedding;
    every N events guideline distillation is eligible.
-8. **Next run** — steps 3–6 consume the updated memory: ranking shifts, suppressions
-   apply, exemplars and guidelines steer the LLM itself.
+10. **Next run** — steps 3–8 consume the updated memory: ranking shifts, suppressions
+    apply, exemplars and guidelines steer the LLM itself.
 
 ## 4. Key mechanisms
 
@@ -127,7 +137,17 @@ LLM on novel findings that calibration keys cannot reach.
 compresses accumulated feedback into a short versioned team-guidelines document,
 injected into every specialist prompt.
 
-### 4.5 LLM provider independence
+### 4.5 Verification pass (precision, ADR-0007)
+LLM findings are re-judged with **full-file context** before anyone sees them:
+one structured-output call per cited file returns confirm/reject + calibrated
+confidence per candidate. Rejections and confirmations below
+`ARGUS_VERIFY_THRESHOLD` are suppressed (appendix + SARIF `suppressions`, never
+dropped); confirmed findings adopt the verifier's confidence for ranking. The
+pass fails open — an unverifiable finding is still a finding. This is the
+run-time complement to calibration's cross-run learning: verification kills
+findings that are *wrong*, calibration kills findings the team *doesn't want*.
+
+### 4.6 LLM provider independence
 `LLMClient.complete_structured(request) -> (parsed_model, usage)` is the only entry
 point agents use. Adapters: `gemini` (google-genai, native `response_schema`),
 `anthropic` (`messages.parse`), `openai_compat` (httpx against any OpenAI-compatible
@@ -137,7 +157,18 @@ content). The base layer always re-validates against the Pydantic schema and per
 use only primitive/enum/list fields for maximum cross-provider schema compatibility.
 Provider SDKs are optional extras and imported lazily.
 
-### 4.6 Transport & independent scaling
+### 4.7 Agentic investigation (ADR-0008)
+Any agent response may carry `requests` — read-only lookups (`read_file`, `grep`,
+`search_code`, `list_files`) executed against a repo-root-sandboxed toolbox and
+appended to the prompt for another round. Implemented as structured-output
+rounds rather than native function calling so every provider (including local
+models and the fake) behaves identically. Budgets are free-tier native: zero
+extra calls when no investigation is requested, `ARGUS_AGENT_MAX_ROUNDS` caps
+the loop, and a process-wide `ARGUS_LLM_RPM` sliding-window limiter keeps
+concurrent fan-out under request-budgeted free quotas (Gemini free, GitHub
+Models). Verifier: on by default; reviewers: opt-in.
+
+### 4.8 Transport & independent scaling
 `TaskDispatcher` protocol with two implementations:
 - `LocalDispatcher` — in-process, ThreadPool fan-out. Default for CLI/tests/demo.
 - `ArqDispatcher` — one Redis queue per agent role (`argus:queue:security` …). A worker

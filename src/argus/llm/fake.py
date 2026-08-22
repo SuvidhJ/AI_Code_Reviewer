@@ -15,14 +15,39 @@ from typing import Union, get_args, get_origin
 
 from pydantic import BaseModel
 
-from ..schemas.common import Category, Severity
-from ..schemas.findings import AgentFindingsOutput, LLMFindingDraft
+from ..schemas.common import Category, Severity, ToolName, VerifyVerdict
+from ..schemas.findings import (
+    AgentFindingsOutput,
+    LLMFindingDraft,
+    ToolRequest,
+    VerificationItem,
+    VerificationOutput,
+)
 from ..schemas.llm import LLMRequest
 from ..schemas.review import LLMUsage
 from .base import BaseLLMClient
 
 _FILE_BLOCK = re.compile(r'<file path="([^"]+)">\n(.*?)</file>', re.DOTALL)
 _NUMBERED = re.compile(r"^\s*(\d+)\| (.*)$")
+_CANDIDATE = re.compile(r'<candidate ref="(F\d+)"[^>]*confidence=([0-9.]+)[^>]*>(.*?)</candidate>', re.DOTALL)
+# Deterministic test hook: the fake verifier rejects any candidate whose flagged
+# code carries this marker; everything else is confirmed at its own confidence
+# so pipeline numbers are identical with and without the verification pass.
+_FAKE_REJECT_MARKER = "argus: fp"
+# Deterministic agentic hook (ADR-0008): `# argus: investigate <path>` in the
+# reviewed code makes the fake request read_file(<path>) on its first round,
+# exercising the full investigation loop offline.
+_INVESTIGATE = re.compile(r"argus: investigate ([\w./-]+)")
+_RESULTS_SECTION = "## Investigation results"
+
+
+def _investigation_requests(user: str) -> list[ToolRequest]:
+    if _RESULTS_SECTION in user:  # results delivered — finish this round
+        return []
+    return [
+        ToolRequest(tool=ToolName.READ_FILE, path=path)
+        for path in dict.fromkeys(_INVESTIGATE.findall(user))
+    ]
 
 # (trigger substring, category, severity, title, message, suggestion)
 _TRIGGERS: dict[str, list[tuple[str, Category, Severity, str, str, str | None]]] = {
@@ -142,7 +167,37 @@ class FakeLLMClient(BaseLLMClient):
         )
         if request.response_model is AgentFindingsOutput:
             return self._review(request.system, user).model_dump_json(), usage
+        if request.response_model is VerificationOutput:
+            return self._verify(user).model_dump_json(), usage
         return self._generic(request.response_model, user).model_dump_json(), usage
+
+    # -- verifier behaviour ------------------------------------------------------
+    @staticmethod
+    def _verify(user: str) -> VerificationOutput:
+        requests = _investigation_requests(user)
+        if requests:
+            return VerificationOutput(items=[], requests=requests)
+        items = []
+        for ref, confidence, body in _CANDIDATE.findall(user):
+            if _FAKE_REJECT_MARKER in body:
+                items.append(
+                    VerificationItem(
+                        finding_ref=ref,
+                        verdict=VerifyVerdict.REJECT,
+                        confidence=0.1,
+                        reason=f"flagged code is marked {_FAKE_REJECT_MARKER!r}",
+                    )
+                )
+            else:
+                items.append(
+                    VerificationItem(
+                        finding_ref=ref,
+                        verdict=VerifyVerdict.CONFIRM,
+                        confidence=float(confidence),
+                        reason="confirmed by fake verifier",
+                    )
+                )
+        return VerificationOutput(items=items)
 
     # -- reviewer behaviour ----------------------------------------------------
     def _review(self, system: str, user: str) -> AgentFindingsOutput:
@@ -173,7 +228,9 @@ class FakeLLMClient(BaseLLMClient):
                             )
                         )
         summary = f"{role} review: {len(drafts)} issue(s) flagged." if drafts else f"{role} review: no issues found."
-        return AgentFindingsOutput(findings=drafts, summary=summary)
+        return AgentFindingsOutput(
+            findings=drafts, summary=summary, requests=_investigation_requests(user)
+        )
 
     @staticmethod
     def _role_from(system: str) -> str:

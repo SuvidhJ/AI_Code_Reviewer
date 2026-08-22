@@ -14,7 +14,7 @@ import uuid
 
 from pydantic import BaseModel, Field
 
-from .common import Category, FindingSource, Severity
+from .common import Category, FindingSource, Severity, ToolName, VerifyVerdict
 
 _WS = re.compile(r"\s+")
 
@@ -85,6 +85,9 @@ class Finding(BaseModel):
     rank_score: float = 0.0
     suppressed: bool = False
     suppress_reason: str | None = None
+    # Set by the verification pass (LLM findings only; AST findings are certain):
+    verified: bool = False
+    verify_reason: str | None = None
 
 
 class LLMFindingDraft(BaseModel):
@@ -106,8 +109,53 @@ class LLMFindingDraft(BaseModel):
     suggestion: str | None = Field(default=None, description="Concrete fix suggestion, if you have one")
 
 
+class ToolRequest(BaseModel):
+    """One read-only investigation request (ADR-0008).
+
+    Flat primitive fields shared across tools for cross-provider structured-
+    output compatibility; irrelevant fields stay at their defaults.
+    """
+
+    tool: ToolName
+    path: str = Field(default="", description="read_file / list_files: repo-relative path")
+    pattern: str = Field(default="", description="grep: Python regex to search for")
+    query: str = Field(default="", description="search_code: natural-language or code query")
+    start_line: int = Field(default=0, description="read_file: first line (0 = start)")
+    end_line: int = Field(default=0, description="read_file: last line (0 = default window)")
+
+
+_REQUESTS_DESC = (
+    "Investigation tools to run before you finalize (leave EMPTY when you have "
+    "enough context). Results are appended and you answer again next round."
+)
+
+
 class AgentFindingsOutput(BaseModel):
     """Structured-output envelope a reviewer LLM must produce."""
 
     findings: list[LLMFindingDraft] = Field(default_factory=list)
     summary: str = Field(default="", description="2-3 sentence overall assessment of the reviewed code")
+    requests: list[ToolRequest] = Field(default_factory=list, description=_REQUESTS_DESC)
+
+
+class VerificationItem(BaseModel):
+    """The verifier's judgment on one candidate finding.
+
+    Flat primitive/enum fields only — same cross-provider structured-output
+    constraint as :class:`LLMFindingDraft`.
+    """
+
+    finding_ref: str = Field(description="The ref shown for this finding in the prompt, e.g. 'F1'")
+    verdict: VerifyVerdict = Field(description="confirm if the issue is real; reject if it is a false positive")
+    confidence: float = Field(
+        ge=0.0, le=1.0,
+        description="Calibrated probability that the finding is a real, actionable issue",
+    )
+    reason: str = Field(description="One sentence citing the evidence for the verdict")
+
+
+class VerificationOutput(BaseModel):
+    """Structured-output envelope the verification pass must produce."""
+
+    items: list[VerificationItem] = Field(default_factory=list)
+    requests: list[ToolRequest] = Field(default_factory=list, description=_REQUESTS_DESC)

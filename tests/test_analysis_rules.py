@@ -5,8 +5,8 @@ import pytest
 from argus.analysis import ASTAnalyzer
 
 
-def _rule_ids(source: str) -> set[str]:
-    return {f.rule_id for f in ASTAnalyzer().analyze("t.py", source).findings}
+def _rule_ids(source: str, file: str = "t.py") -> set[str]:
+    return {f.rule_id for f in ASTAnalyzer().analyze(file, source).findings}
 
 
 POSITIVE_CASES = [
@@ -84,6 +84,55 @@ def test_deep_nesting_rule():
 def test_god_class_rule():
     methods = "\n".join(f"    def m{i}(self):\n        return {i}" for i in range(16))
     assert "ARG-CX-005" in _rule_ids(f"class Big:\n{methods}\n")
+
+
+ASSERT_SOURCE = "def f(x):\n    assert x > 0\n    return x\n"
+
+TEST_FILE_PATHS = [
+    "tests/test_orders.py",
+    "test_orders.py",
+    "orders_test.py",
+    "conftest.py",
+    "src/pkg/tests/helpers.py",
+    "Tests/Test_Orders.py",  # case-insensitive
+]
+
+
+@pytest.mark.parametrize("path", TEST_FILE_PATHS)
+def test_assert_rule_ignores_test_files(path: str):
+    """Test code asserts by design — ARG-BUG-002 there is pure noise."""
+    assert "ARG-BUG-002" not in _rule_ids(ASSERT_SOURCE, file=path)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def test_orders_are_valid():\n    assert total() > 0\n",
+        "class TestOrders:\n    def check(self):\n        assert total() > 0\n",
+    ],
+)
+def test_assert_rule_ignores_test_symbols_in_ordinary_files(source: str):
+    """Tests colocated with production code are still tests."""
+    assert "ARG-BUG-002" not in _rule_ids(source, file="src/pkg/orders.py")
+
+
+def test_assert_rule_still_fires_in_production_code():
+    assert "ARG-BUG-002" in _rule_ids(ASSERT_SOURCE, file="src/pkg/orders.py")
+    # A path that merely contains the substring "test" is not a test file.
+    assert "ARG-BUG-002" in _rule_ids(ASSERT_SOURCE, file="src/latest/orders.py")
+
+
+@pytest.mark.parametrize(
+    "handler_body",
+    ["    pass\n", "    ...\n", "    pass\n    pass\n"],
+)
+def test_swallowed_exception_fires_for_wholly_discarding_handlers(handler_body: str):
+    assert "ARG-ERR-002" in _rule_ids(f"try:\n    x()\nexcept ValueError:\n{handler_body}")
+
+
+def test_swallowed_exception_quiet_when_handler_does_something():
+    source = "try:\n    x()\nexcept ValueError:\n    pass\n    log.warning('x')\n"
+    assert "ARG-ERR-002" not in _rule_ids(source)
 
 
 def test_syntax_error_produces_finding():

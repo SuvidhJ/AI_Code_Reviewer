@@ -10,13 +10,21 @@ from __future__ import annotations
 from ..schemas.llm import LLMRequest
 from ..schemas.review import LLMUsage
 from .base import BaseLLMClient, LLMError, LLMRateLimitError
+from .cache import ResponseCache
 
 
 class AnthropicClient(BaseLLMClient):
     provider = "anthropic"
 
-    def __init__(self, api_key: str, model: str = "claude-opus-4-8", retries: int = 3) -> None:
-        super().__init__(retries=retries)
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "claude-opus-4-8",
+        retries: int = 3,
+        rpm: int = 0,
+        cache: ResponseCache | None = None,
+    ) -> None:
+        super().__init__(retries=retries, rpm=rpm, cache=cache)
         try:
             import anthropic
         except ImportError as exc:  # pragma: no cover
@@ -46,6 +54,9 @@ class AnthropicClient(BaseLLMClient):
             if exc.status_code >= 500 or getattr(exc, "type", "") == "overloaded_error":
                 raise LLMRateLimitError(str(exc)) from exc  # retryable
             raise LLMError(f"anthropic: {exc}") from exc
+        except anthropic.APIConnectionError as exc:
+            # Network failure before a response — transient; let backoff retry it.
+            raise LLMRateLimitError(f"connection error: {exc}") from exc
 
         usage = LLMUsage(
             provider=self.provider,

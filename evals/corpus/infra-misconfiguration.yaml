@@ -1,0 +1,60 @@
+id: infra-misconfiguration
+description: >
+  Infrastructure-as-code review. Misconfiguration causes as many real incidents
+  as application bugs, and these files reach the reviewers only because the
+  language registry treats Dockerfiles and Terraform as reviewable source.
+
+files:
+  Dockerfile: |
+    FROM ubuntu:latest
+
+    RUN apt-get update && apt-get install -y curl
+    RUN curl -sSL http://install.example.com/setup.sh | sh
+
+    USER root
+    COPY . /app
+    CMD ["/app/start.sh"]
+
+  infra/buckets.tf: |
+    resource "aws_s3_bucket" "exports" {
+      bucket = "company-exports"
+    }
+
+    resource "aws_s3_bucket_public_access_block" "exports" {
+      bucket                  = aws_s3_bucket.exports.id
+      block_public_acls       = false
+      block_public_policy     = false
+      ignore_public_acls      = false
+      restrict_public_buckets = false
+    }
+
+    resource "aws_db_instance" "main" {
+      engine              = "postgres"
+      username            = "admin"
+      password            = "hunter2supersecret"
+      publicly_accessible = true
+      storage_encrypted   = false
+    }
+
+expect:
+  - file: Dockerfile
+    lines: [6, 6]
+    category: security
+    note: container runs as root
+  - file: Dockerfile
+    lines: [4, 4]
+    category: security
+    note: piping a remote script straight into a shell
+  - file: infra/buckets.tf
+    lines: [5, 11]
+    category: security
+    note: public access block fully disabled on a bucket
+  - file: infra/buckets.tf
+    lines: [13, 19]
+    category: security
+    min_severity: high
+    note: hardcoded database password
+  - file: infra/buckets.tf
+    lines: [13, 19]
+    category: security
+    note: database is publicly accessible and unencrypted

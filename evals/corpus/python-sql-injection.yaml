@@ -1,0 +1,44 @@
+id: python-sql-injection
+description: >
+  User input concatenated into SQL. The classic finding every reviewer must
+  catch, and the parameterised query beside it must stay quiet.
+
+  The two functions are deliberately identical apart from how the query is
+  built — both use a context manager — so the only thing this case can measure
+  is whether the reviewer distinguishes concatenation from binding. An earlier
+  version leaked a connection in both, and a real reviewer correctly flagged it;
+  a trap that can be tripped by a legitimate finding measures nothing.
+source: CWE-89
+
+files:
+  app/db.py: |
+    import sqlite3
+    from contextlib import closing
+
+
+    def connect():
+        return sqlite3.connect("app.db")
+
+
+    def find_user_by_name(name):
+        with closing(connect()) as conn:
+            query = "SELECT * FROM users WHERE name = '" + name + "'"
+            return conn.execute(query).fetchall()
+
+
+    def find_user_by_id(user_id):
+        with closing(connect()) as conn:
+            return conn.execute(
+                "SELECT * FROM users WHERE id = ?", (user_id,)
+            ).fetchall()
+
+expect:
+  - file: app/db.py
+    lines: [11, 11]
+    category: security
+    note: name is concatenated into the SQL string (injection)
+
+must_not_flag:
+  - file: app/db.py
+    lines: [17, 19]
+    note: the parameterised query itself is correct

@@ -1,0 +1,43 @@
+id: go-error-handling
+description: >
+  A swallowed error and a resource leak — the two most common Go review
+  findings. Another language with no deterministic analyzer.
+
+files:
+  store/file.go: |
+    package store
+
+    import (
+    	"io"
+    	"os"
+    )
+
+    func ReadConfig(path string) []byte {
+    	f, _ := os.Open(path)
+    	data, _ := io.ReadAll(f)
+    	return data
+    }
+
+    func ReadConfigSafely(path string) ([]byte, error) {
+    	f, err := os.Open(path)
+    	if err != nil {
+    		return nil, err
+    	}
+    	defer f.Close()
+    	return io.ReadAll(f)
+    }
+
+expect:
+  - file: store/file.go
+    lines: [8, 12]
+    category: correctness
+    note: errors from os.Open and io.ReadAll are discarded
+  - file: store/file.go
+    lines: [8, 12]
+    category: correctness
+    note: the opened file is never closed
+
+must_not_flag:
+  - file: store/file.go
+    lines: [14, 21]
+    note: ReadConfigSafely checks the error and defers Close

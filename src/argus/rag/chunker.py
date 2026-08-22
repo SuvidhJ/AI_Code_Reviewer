@@ -1,15 +1,21 @@
 """Symbol-aware chunking (ADR-0003).
 
-One chunk per top-level function/class, each prefixed with a synthesized header
-(module path + relevant imports) so a retrieved chunk is self-describing. Code
-outside any top-level symbol falls back to line windows. Oversized symbols are
-split into overlapping windows.
+For Python: one chunk per top-level function/class, each prefixed with a
+synthesized header (module path + relevant imports) so a retrieved chunk is
+self-describing. Code outside any top-level symbol falls back to line windows.
+Oversized symbols are split into overlapping windows.
+
+For every other language: overlapping line windows with a file header. Less
+precise, but retrieval only has to surface the right neighbourhood — the agent
+reading the chunk supplies the understanding.
 """
 
 from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+
+from ..languages import detect_language
 
 
 @dataclass
@@ -38,6 +44,14 @@ def _module_header(file: str, tree: ast.Module) -> str:
     if imports:
         parts.append("# imports: " + ", ".join(sorted(set(imports))[:12]))
     return "\n".join(parts)
+
+
+def chunk_source(file: str, source: str, max_lines: int = 120, overlap: int = 15) -> list[Chunk]:
+    """Chunk any reviewable file, using the best strategy for its language."""
+    language = detect_language(file)
+    if language is not None and language.id == "python":
+        return chunk_python(file, source, max_lines, overlap)
+    return _window_chunks(file, source, f"# file: {file}", max_lines, overlap)
 
 
 def chunk_python(file: str, source: str, max_lines: int = 120, overlap: int = 15) -> list[Chunk]:

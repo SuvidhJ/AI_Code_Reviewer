@@ -18,7 +18,10 @@ def test_review_finds_seeded_issues(report):
     titles = {f.title for f in report.findings}
     assert "Possible hardcoded secret" in titles  # AST
     assert "subprocess call with shell=True" in titles  # AST
-    assert "Hardcoded credential" in titles  # fake-LLM security agent
+    assert "Non-cryptographic randomness in a sensitive value" in titles  # fake-LLM security agent
+    # The fake-LLM "Hardcoded credential" fires on the same line/category as the
+    # AST secret rule — cross-source dedup keeps only the certain AST finding.
+    assert "Hardcoded credential" not in titles
     assert report.stats.files_reviewed == 2
     assert report.stats.findings_total >= 10
 
@@ -50,12 +53,18 @@ def test_report_persists_and_roundtrips(service, report):
 
 def test_agents_receive_memory_and_context(service, report):
     """The fake client records requests — verify prompt assembly wiring."""
+    from argus.schemas.findings import AgentFindingsOutput, VerificationOutput
+
     requests = service.llm_client.requests
-    assert len(requests) == 3  # one per reviewer role
-    user = requests[0].user
+    reviewer = [r for r in requests if r.response_model is AgentFindingsOutput]
+    verifier = [r for r in requests if r.response_model is VerificationOutput]
+    assert len(reviewer) == 3  # one per reviewer role
+    assert verifier, "verification pass should have run on the LLM findings"
+    user = reviewer[0].user
     assert "<file path=" in user
     assert "Code facts" in user
     assert "Already reported by static analysis" in user
+    assert "<candidate ref=" in verifier[0].user  # full-file verification prompt
 
 
 def test_target_files_limits_scope(service):

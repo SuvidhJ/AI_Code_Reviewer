@@ -32,4 +32,7 @@ class ReviewAgentFactory:
             system_prompt=system_prompt,
             client=self.client(),
             max_output_tokens=self.settings.llm_max_output_tokens,
+            max_rounds=self.settings.agent_max_rounds,
+            max_requests_per_round=self.settings.agent_max_requests_per_round,
+            max_file_kb=self.settings.max_file_kb,
         )

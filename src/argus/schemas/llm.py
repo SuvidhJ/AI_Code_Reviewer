@@ -28,3 +28,4 @@ class LLMResponse:
     raw_text: str
     usage: LLMUsage = field(default_factory=LLMUsage)
     repaired: bool = False  # True if the repair retry was needed
+    cached: bool = False  # served from the response cache; no request was made

@@ -14,6 +14,7 @@ from .common import (
     RunStatus,
     Severity,
     Verdict,
+    VerifyVerdict,
 )
 from .feedback import (
     CalibrationDecision,
@@ -27,6 +28,8 @@ from .findings import (
     CodeFact,
     Finding,
     LLMFindingDraft,
+    VerificationItem,
+    VerificationOutput,
     compute_fingerprint,
     normalize_snippet,
 )
@@ -78,6 +81,9 @@ __all__ = [
     "RunStatus",
     "Severity",
     "Verdict",
+    "VerificationItem",
+    "VerificationOutput",
+    "VerifyVerdict",
     "compute_fingerprint",
     "new_id",
     "normalize_snippet",

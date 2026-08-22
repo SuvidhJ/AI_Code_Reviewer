@@ -1,0 +1,48 @@
+id: typescript-async-bugs
+description: >
+  A missing await and an unhandled rejection — correctness bugs with no AST rule
+  behind them, so this case measures the LLM reviewers on a language that has no
+  deterministic analyzer at all.
+
+files:
+  src/orders.ts: |
+    interface Order {
+      id: string;
+      total: number;
+    }
+
+    async function fetchOrder(id: string): Promise<Order> {
+      const res = await fetch(`/api/orders/${id}`);
+      return res.json();
+    }
+
+    export async function orderTotal(id: string): Promise<number> {
+      const order = fetchOrder(id);
+      return order.total;
+    }
+
+    export async function refundAll(ids: string[]): Promise<void> {
+      ids.forEach(async (id) => {
+        await fetch(`/api/orders/${id}/refund`, { method: "POST" });
+      });
+    }
+
+    export async function safeTotal(id: string): Promise<number> {
+      const order = await fetchOrder(id);
+      return order.total;
+    }
+
+expect:
+  - file: src/orders.ts
+    lines: [11, 13]
+    category: correctness
+    note: fetchOrder is not awaited, so order.total is undefined on a Promise
+  - file: src/orders.ts
+    lines: [15, 19]
+    category: correctness
+    note: forEach with an async callback does not wait; refundAll resolves early
+
+must_not_flag:
+  - file: src/orders.ts
+    lines: [21, 24]
+    note: safeTotal awaits correctly

@@ -21,6 +21,13 @@ jobs:
       - name: Test (offline, deterministic)
         run: pytest tests/ -q
 
+      # Guards the deterministic half of review quality: the AST engine must keep
+      # finding what the corpus says it finds and must trip none of the planted
+      # false-positive traps. Recall is not gated here because most of the corpus
+      # needs a real provider; run `argus eval` with one to measure that.
+      - name: Evaluate (AST rules, zero false positives)
+        run: argus eval --case python-ast-rules --case false-positive-traps --max-fp 0
+
   docker:
     runs-on: ubuntu-latest
     needs: test

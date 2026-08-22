@@ -14,6 +14,7 @@ import httpx
 from ..schemas.llm import LLMRequest
 from ..schemas.review import LLMUsage
 from .base import BaseLLMClient, LLMError, LLMRateLimitError, schema_instructions
+from .cache import ResponseCache
 
 
 class OpenAICompatClient(BaseLLMClient):
@@ -27,8 +28,10 @@ class OpenAICompatClient(BaseLLMClient):
         retries: int = 3,
         timeout: float = 180.0,
         http_client: httpx.Client | None = None,
+        rpm: int = 0,
+        cache: ResponseCache | None = None,
     ) -> None:
-        super().__init__(retries=retries)
+        super().__init__(retries=retries, rpm=rpm, cache=cache)
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._http = http_client or httpx.Client(

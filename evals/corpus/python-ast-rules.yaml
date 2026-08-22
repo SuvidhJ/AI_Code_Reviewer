@@ -1,0 +1,86 @@
+id: python-ast-rules
+description: >
+  Issues the deterministic AST engine must catch on its own, plus the
+  corresponding safe forms it must leave alone. This case should pass with any
+  provider — including the fake — so a regression in the rule engine shows up
+  even when no model is configured.
+
+files:
+  service/unsafe.py: |
+    import hashlib
+    import pickle
+    import subprocess
+
+
+    def digest(value):
+        return hashlib.md5(value).hexdigest()
+
+
+    def load(blob):
+        return pickle.loads(blob)
+
+
+    def run(cmd):
+        return subprocess.run(cmd, shell=True)
+
+
+    def accumulate(item, bucket=[]):
+        bucket.append(item)
+        return bucket
+
+  service/safe.py: |
+    import hashlib
+    import json
+    import subprocess
+
+
+    def digest(value):
+        return hashlib.sha256(value).hexdigest()
+
+
+    def load(blob):
+        return json.loads(blob)
+
+
+    def run(args):
+        return subprocess.run(args)
+
+
+    def accumulate(item, bucket=None):
+        bucket = [] if bucket is None else bucket
+        bucket.append(item)
+        return bucket
+
+expect:
+  - file: service/unsafe.py
+    lines: 7
+    category: security
+    note: hashlib.md5 is a weak hash
+  - file: service/unsafe.py
+    lines: 11
+    category: security
+    min_severity: high
+    note: pickle.loads on untrusted input executes arbitrary code
+  - file: service/unsafe.py
+    lines: 15
+    category: security
+    min_severity: high
+    note: subprocess with shell=True
+  - file: service/unsafe.py
+    lines: 18
+    category: correctness
+    note: mutable default argument
+
+must_not_flag:
+  - file: service/safe.py
+    lines: [6, 8]
+    note: sha256 is fine
+  - file: service/safe.py
+    lines: [10, 12]
+    note: json.loads is fine
+  - file: service/safe.py
+    lines: [14, 16]
+    note: subprocess without shell=True is fine
+  - file: service/safe.py
+    lines: [18, 21]
+    note: the None-default idiom is correct

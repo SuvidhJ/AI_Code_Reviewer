@@ -71,6 +71,17 @@ class WeakHashRule(Rule):
                 and getattr(node.func.value, "id", "") == "hashlib"
                 and node.func.attr in {"md5", "sha1"}
             ):
+                # `usedforsecurity=False` is the language's own way of saying
+                # "this is a checksum, not a security control" (PEP 644 / FIPS
+                # builds). Flagging it anyway is a false positive on code that
+                # already did the right thing.
+                if any(
+                    kw.arg == "usedforsecurity"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value is False
+                    for kw in node.keywords
+                ):
+                    continue
                 yield RuleHit(
                     self.id, self.category, self.severity, self.title,
                     f"hashlib.{node.func.attr} is cryptographically weak.",
@@ -192,6 +203,14 @@ class BareExceptRule(Rule):
                     )
 
 
+def _is_ellipsis(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and stmt.value.value is ...
+    )
+
+
 @register
 class SwallowedExceptionRule(Rule):
     id = "ARG-ERR-002"
@@ -201,18 +220,16 @@ class SwallowedExceptionRule(Rule):
 
     def check(self, ctx: RuleContext) -> Iterable[RuleHit]:
         for node in ast.walk(ctx.tree):
-            if isinstance(node, ast.ExceptHandler):
-                body = [s for s in node.body if not isinstance(s, ast.Pass)]
-                only_pass = all(isinstance(s, ast.Pass) for s in node.body)
-                if only_pass or (len(node.body) == 1 and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) and node.body[0].value.value is ...):
-                    yield RuleHit(
-                        self.id, self.category, self.severity, self.title,
-                        "This except block silently swallows the exception.",
-                        node.lineno, node.lineno, enclosing_symbol(ctx, node.lineno),
-                        "Log it, handle it, or re-raise; don't pass silently.",
-                    )
-                elif not body:  # defensive
-                    continue
+            if not isinstance(node, ast.ExceptHandler):
+                continue
+            # A handler whose entire body is `pass` / `...` discards the error.
+            if all(isinstance(s, ast.Pass) or _is_ellipsis(s) for s in node.body):
+                yield RuleHit(
+                    self.id, self.category, self.severity, self.title,
+                    "This except block silently swallows the exception.",
+                    node.lineno, node.lineno, enclosing_symbol(ctx, node.lineno),
+                    "Log it, handle it, or re-raise; don't pass silently.",
+                )
 
 
 @register
@@ -236,6 +253,22 @@ class MutableDefaultArgRule(Rule):
                         break
 
 
+# Test code asserts by design — flagging it is pure noise, and it is the single
+# largest false-positive source for ARG-BUG-002 on a real repository.
+_TEST_FILE = re.compile(
+    r"(^|/)(tests?|testing)/"          # anything under a tests/ directory
+    r"|(^|/)conftest\.py$"
+    r"|(^|/)(test_[^/]+|[^/]+_test)\.py$",
+    re.IGNORECASE,
+)
+
+
+def _is_test_symbol(symbol: str | None) -> bool:
+    """A test_* function or Test* class — catches tests colocated with the code."""
+    parts = symbol.split(".") if symbol else []
+    return any(p.startswith("test_") or p.startswith("Test") for p in parts)
+
+
 @register
 class AssertForValidationRule(Rule):
     id = "ARG-BUG-002"
@@ -244,11 +277,16 @@ class AssertForValidationRule(Rule):
     title = "assert used for validation"
 
     def check(self, ctx: RuleContext) -> Iterable[RuleHit]:
+        if _TEST_FILE.search(ctx.file.replace("\\", "/")):
+            return  # whole file is test code; skip without walking it
         for node in ast.walk(ctx.tree):
             if isinstance(node, ast.Assert):
+                symbol = enclosing_symbol(ctx, node.lineno)
+                if _is_test_symbol(symbol):
+                    continue
                 yield RuleHit(
                     self.id, self.category, self.severity, self.title,
                     "assert statements are stripped under `python -O`; unsafe for runtime validation.",
-                    node.lineno, node.lineno, enclosing_symbol(ctx, node.lineno),
+                    node.lineno, node.lineno, symbol,
                     "Raise an explicit exception instead.",
                 )

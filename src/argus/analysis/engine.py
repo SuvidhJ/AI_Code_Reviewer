@@ -9,26 +9,18 @@ from __future__ import annotations
 
 import ast
 import logging
-from dataclasses import dataclass
 
 from ..schemas.common import Category, Severity
-from ..schemas.findings import CodeFact, Finding, FindingSource, compute_fingerprint
+from ..schemas.findings import Finding, FindingSource, compute_fingerprint
+from .base import FileAnalysis, LanguageAnalyzer
 from .facts import extract_facts
 from .rules import RuleContext, all_rules
 
 log = logging.getLogger(__name__)
 
 
-@dataclass
-class FileAnalysis:
-    file: str
-    facts: list[CodeFact]
-    findings: list[Finding]
-    syntax_error: str | None = None
-
-
-class ASTAnalyzer:
-    """Language analyzer for Python (implements the LanguageAnalyzer contract)."""
+class ASTAnalyzer(LanguageAnalyzer):
+    """Deterministic Python analyzer built on the stdlib ``ast`` module (ADR-0002)."""
 
     language = "python"
 

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy.exc import IntegrityError
+
 from ..config import Settings
 from ..llm.base import BaseLLMClient
 from ..rag.embeddings import Embedder, build_embedder
@@ -116,15 +118,28 @@ class MemoryService:
         )
 
     # -- feedback --------------------------------------------------------------
-    def record_feedback(self, repo_id: str, event: FeedbackEvent, client: BaseLLMClient | None = None) -> None:
+    def record_feedback(self, repo_id: str, event: FeedbackEvent, client: BaseLLMClient | None = None) -> bool:
+        """Apply a verdict across all learning mechanisms.
+
+        Returns True if the fingerprint matched a known finding. Unknown
+        fingerprints are still recorded (fingerprint-level only) so feedback is
+        never lost, but callers should surface a warning.
+        """
         finding = self.store.find_finding_by_fingerprint(repo_id, event.fingerprint)
-        self.store.record_feedback(repo_id, event, finding)
+        try:
+            self.store.record_feedback(repo_id, event, finding)
+        except IntegrityError:
+            # Two concurrent events raced to create the same calibration row; the
+            # loser's transaction rolled back — replay it against the winner's row.
+            log.info("Calibration insert race for %s; retrying", event.fingerprint)
+            self.store.record_feedback(repo_id, event, finding)
         if finding is not None:
             try:
                 self.exemplars.add(repo_id, event, finding)
             except Exception:
                 log.exception("Failed to store exemplar for %s", event.fingerprint)
         self._maybe_distill(repo_id, client)
+        return finding is not None
 
     def _maybe_distill(self, repo_id: str, client: BaseLLMClient | None) -> None:
         if client is None:
@@ -144,6 +159,14 @@ class MemoryService:
             log.info("Distilled guidelines v%d for %s", version, repo_id)
             return version
         return 0
+
+    def reset(self, repo_id: str) -> None:
+        """Erase everything learned for a repo (relational rows + exemplars)."""
+        self.store.reset_repo(repo_id)
+        try:
+            self.exemplars.reset(repo_id)
+        except Exception:
+            log.exception("Failed to reset exemplars for %s", repo_id)
 
     def stats(self, repo_id: str) -> dict:
         context = self.build_context(repo_id, "orchestrator", "")

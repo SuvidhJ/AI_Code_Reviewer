@@ -47,6 +47,28 @@ class MemoryStore:
         finally:
             s.close()
 
+    # -- runs ------------------------------------------------------------------
+    # Run status lives in the database, not in process memory: the API may be
+    # served by several workers and may restart mid-review, and a status only
+    # one process can see is worse than no status at all.
+    def create_run(self, run_id: str, repo_id: str, status: str) -> None:
+        """Register an accepted run before it starts. Never clobbers a finished one."""
+        with self.session() as s:
+            if s.get(ReviewRow, run_id) is None:
+                s.add(ReviewRow(run_id=run_id, repo_id=repo_id, status=status, report_json={}))
+
+    def set_run_status(self, run_id: str, status: str) -> None:
+        """Update a run's status, leaving any report already stored for it intact."""
+        with self.session() as s:
+            row = s.get(ReviewRow, run_id)
+            if row is not None:
+                row.status = status
+
+    def get_run_status(self, run_id: str) -> str | None:
+        with self.session() as s:
+            row = s.get(ReviewRow, run_id)
+            return row.status if row else None
+
     # -- reviews & findings ----------------------------------------------------
     def save_report(self, report: ReviewReport) -> None:
         with self.session() as s:
@@ -73,9 +95,12 @@ class MemoryStore:
                 )
 
     def get_report(self, run_id: str) -> ReviewReport | None:
+        """The stored report, or None if the run is only registered (still pending)."""
         with self.session() as s:
             row = s.get(ReviewRow, run_id)
-            return ReviewReport.model_validate(row.report_json) if row else None
+            if row is None or not row.report_json:
+                return None
+            return ReviewReport.model_validate(row.report_json)
 
     def find_finding_by_fingerprint(self, repo_id: str, fingerprint: str) -> Finding | None:
         with self.session() as s:
@@ -88,8 +113,13 @@ class MemoryStore:
 
     # -- feedback --------------------------------------------------------------
     def record_feedback(self, repo_id: str, event: FeedbackEvent, finding: Finding | None) -> None:
-        """Persist the event and update calibration counts atomically."""
-        category = finding.category.value if finding else "maintainability"
+        """Persist the event and update calibration counts atomically.
+
+        Without a matching finding, only the fingerprint level is updated: the
+        category/rule are unknown, and guessing one would corrupt learning for
+        genuine findings in that category.
+        """
+        category = finding.category.value if finding else "unknown"
         agent_role = finding.agent_role if finding else "unknown"
         rule_id = finding.rule_id if finding else None
 
@@ -114,6 +144,8 @@ class MemoryStore:
             )
             d_alpha, d_beta = self._verdict_delta(event.verdict)
             self._bump(s, repo_id, "fingerprint", event.fingerprint, d_alpha, d_beta, event.verdict)
+            if finding is None:
+                return
             if rule_id:
                 self._bump(s, repo_id, "rule", rule_id, d_alpha, d_beta, event.verdict)
             self._bump(s, repo_id, "category_agent", f"{category}:{agent_role}", d_alpha, d_beta, event.verdict)
@@ -128,10 +160,14 @@ class MemoryStore:
         return _EDIT_ACCEPT_WEIGHT, _EDIT_REJECT_WEIGHT  # edit
 
     def _bump(self, s: Session, repo_id: str, level: str, key: str, d_alpha: float, d_beta: float, verdict: Verdict) -> None:
+        # FOR UPDATE prevents lost updates under concurrent feedback on real
+        # databases (SQLite ignores it; its writes serialize anyway).
         row = s.scalars(
-            select(CalibrationRow).where(
+            select(CalibrationRow)
+            .where(
                 CalibrationRow.repo_id == repo_id, CalibrationRow.level == level, CalibrationRow.key == key
             )
+            .with_for_update()
         ).first()
         if row is None:
             row = CalibrationRow(repo_id=repo_id, level=level, key=key, alpha=0.0, beta=0.0, n=0, reject_streak=0)

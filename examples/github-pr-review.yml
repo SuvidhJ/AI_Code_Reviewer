@@ -1,0 +1,60 @@
+# Example GitHub Actions workflow: Argus reviews every pull request — for free.
+#
+# Copy to .github/workflows/argus-review.yml in the repo you want reviewed.
+# Zero configuration required: with no secrets set, it uses GitHub Models
+# (free LLM inference authenticated with the workflow's own GITHUB_TOKEN —
+# note the `models: read` permission). Optionally set GEMINI_API_KEY (also
+# free) to use Gemini instead.
+name: Argus review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write # post the review comment
+  security-events: write # upload SARIF to code scanning
+  models: read # free LLM inference via GitHub Models
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need history for merge-base against the base branch
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Argus
+        run: pip install "argus-review[gemini] @ git+https://github.com/YOUR_ORG/argus.git"
+
+      - name: Review the diff
+        env:
+          # Gemini free tier if a key is provided; otherwise GitHub Models (still free).
+          ARGUS_LLM_PROVIDER: ${{ secrets.GEMINI_API_KEY != '' && 'gemini' || 'openai_compat' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ARGUS_OPENAI_BASE_URL: https://models.github.ai/inference
+          ARGUS_OPENAI_API_KEY: ${{ github.token }}
+          ARGUS_OPENAI_MODEL: openai/gpt-4o-mini
+          ARGUS_LLM_RPM: 8 # stay under the free-tier request caps
+        run: |
+          argus review . \
+            --diff-base "origin/${{ github.base_ref }}" \
+            --markdown review.md \
+            --sarif argus.sarif \
+            --fail-on high
+
+      - name: Upload SARIF to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: argus.sarif
+
+      - name: Post the review as a PR comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file review.md
